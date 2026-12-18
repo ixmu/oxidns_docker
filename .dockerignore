@@ -1,0 +1,7 @@
+.git
+.github
+.agents
+.aws
+.codex
+*.md
+compose*.yaml

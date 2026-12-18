@@ -1,0 +1,286 @@
+name: Build and Push Docker Image
+
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+    inputs:
+      oxidns_version:
+        description: "OxiDNS version to build (for example 1.7.1 or v1.7.1). Leave empty for the latest official release."
+        required: false
+        default: ""
+        type: string
+      force_overwrite:
+        description: "Force overwrite existing Docker Hub tags for the selected OxiDNS version."
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oxidns-dockerhub-publish
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPOSITORY: svenshi/oxidns
+  DOCKERHUB_REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY || format('{0}/oxidns', secrets.DOCKERHUB_USERNAME) }}
+
+jobs:
+  prepare:
+    name: Resolve release and check Docker Hub
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      image: ${{ steps.release.outputs.image }}
+      version: ${{ steps.release.outputs.version }}
+      release_tag: ${{ steps.release.outputs.release_tag }}
+      is_latest: ${{ steps.release.outputs.is_latest }}
+      skip: ${{ steps.check.outputs.skip }}
+
+    steps:
+      - name: Validate configuration
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          IMAGE: ${{ env.DOCKERHUB_REPOSITORY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${DOCKERHUB_USERNAME}" || -z "${DOCKERHUB_TOKEN}" ]]; then
+            echo "::error::Repository secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN are required."
+            exit 1
+          fi
+
+          image="${IMAGE,,}"
+          if [[ ! "${image}" =~ ^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$ ]]; then
+            echo "::error::Invalid Docker Hub image '${IMAGE}'. Set the repository variable DOCKERHUB_REPOSITORY to '<namespace>/<repository>'."
+            exit 1
+          fi
+
+      - name: Resolve OxiDNS release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.oxidns_version }}
+          DOCKERHUB_REPOSITORY: ${{ env.DOCKERHUB_REPOSITORY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          latest_tag="$(gh api "repos/${UPSTREAM_REPOSITORY}/releases/latest" --jq '.tag_name')"
+          requested="${INPUT_VERSION:-${latest_tag}}"
+          version="${requested#v}"
+          release_tag="v${version}"
+
+          if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid OxiDNS version '${requested}'. Expected a semver version such as 1.7.1."
+            exit 1
+          fi
+
+          if ! release_json="$(gh api "repos/${UPSTREAM_REPOSITORY}/releases/tags/${release_tag}")"; then
+            echo "::error::OxiDNS release ${release_tag} was not found in ${UPSTREAM_REPOSITORY}."
+            exit 1
+          fi
+
+          for asset in \
+            oxidns-x86_64-unknown-linux-musl.tar.gz \
+            oxidns-aarch64-unknown-linux-musl.tar.gz \
+            oxidns-armv7-unknown-linux-musleabihf.tar.gz; do
+            if ! jq -e --arg name "${asset}" '.assets[] | select(.name == $name)' <<<"${release_json}" >/dev/null; then
+              echo "::error::OxiDNS release ${release_tag} is missing required asset ${asset}."
+              exit 1
+            fi
+          done
+
+          is_latest=false
+          if [[ "${release_tag}" == "${latest_tag}" ]]; then
+            is_latest=true
+          fi
+
+          image="${DOCKERHUB_REPOSITORY,,}"
+          {
+            echo "image=${image}"
+            echo "version=${version}"
+            echo "release_tag=${release_tag}"
+            echo "is_latest=${is_latest}"
+          } >> "${GITHUB_OUTPUT}"
+
+          echo "Resolved OxiDNS ${version} (${release_tag}); is_latest=${is_latest}; image=${image}"
+
+      - name: Check whether version already exists on Docker Hub
+        id: check
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          IMAGE: ${{ steps.release.outputs.image }}
+          VERSION: ${{ steps.release.outputs.version }}
+          FORCE_OVERWRITE: ${{ inputs.force_overwrite || false }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          umask 077
+          work_dir="$(mktemp -d)"
+          trap 'rm -rf "${work_dir}"' EXIT
+          auth_response="${work_dir}/auth.json"
+          tag_response="${work_dir}/tag.json"
+          curl_config="${work_dir}/curl.conf"
+
+          namespace="${IMAGE%%/*}"
+          repository="${IMAGE#*/}"
+          hub_auth_url="https://hub.docker.com/v2/auth/token"
+          tag_url="https://hub.docker.com/v2/namespaces/${namespace}/repositories/${repository}/tags/${VERSION}"
+
+          auth_payload="$(jq -cn '{identifier: env.DOCKERHUB_USERNAME, secret: env.DOCKERHUB_TOKEN}')"
+          if ! auth_status="$(
+            printf '%s' "${auth_payload}" |
+              curl -sS --proto '=https' --retry 3 --retry-delay 2 \
+                -H 'Accept: application/json' \
+                -H 'Content-Type: application/json' \
+                --data-binary @- \
+                -o "${auth_response}" \
+                -w '%{http_code}' \
+                "${hub_auth_url}"
+          )"; then
+            echo "::error::Unable to reach Docker Hub to check tag ${IMAGE}:${VERSION}."
+            exit 1
+          fi
+
+          case "${auth_status}" in
+            200) ;;
+            400|401|403)
+              echo "::error::Docker Hub rejected DOCKERHUB_USERNAME or DOCKERHUB_TOKEN. Check that DOCKERHUB_TOKEN is a valid personal access token."
+              exit 1
+              ;;
+            *)
+              echo "::error::Docker Hub authentication failed with unexpected HTTP status ${auth_status}."
+              exit 1
+              ;;
+          esac
+
+          if ! hub_token="$(jq -r '.access_token // .token // empty' "${auth_response}")"; then
+            echo "::error::Unable to parse the Docker Hub authentication response."
+            exit 1
+          fi
+          if [[ -z "${hub_token}" ]]; then
+            echo "::error::Docker Hub authentication response did not contain an access token."
+            exit 1
+          fi
+          token_pattern='^[A-Za-z0-9._~:/+=-]+$'
+          if [[ ! "${hub_token}" =~ ${token_pattern} ]]; then
+            echo "::error::Docker Hub returned an unsupported authentication token format."
+            exit 1
+          fi
+          printf 'header = "Authorization: Bearer %s"\n' "${hub_token}" > "${curl_config}"
+
+          if ! tag_status="$(
+            curl -sS --proto '=https' --retry 3 --retry-delay 2 \
+              --config "${curl_config}" \
+              -o "${tag_response}" \
+              -w '%{http_code}' \
+              "${tag_url}"
+          )"; then
+            echo "::error::Unable to query Docker Hub for tag ${IMAGE}:${VERSION}."
+            exit 1
+          fi
+
+          case "${tag_status}" in
+            200) exists=true ;;
+            404) exists=false ;;
+            401|403)
+              echo "::error::Unable to access Docker Hub repository ${IMAGE}. Check DOCKERHUB_TOKEN permissions and DOCKERHUB_REPOSITORY."
+              exit 1
+              ;;
+            *)
+              echo "::error::Unexpected HTTP status ${tag_status} while checking ${IMAGE}:${VERSION} on Docker Hub."
+              exit 1
+              ;;
+          esac
+
+          skip=false
+          if [[ "${exists}" == "true" ]]; then
+            if [[ "${FORCE_OVERWRITE,,}" == "true" ]]; then
+              echo "::warning::Docker Hub tag ${IMAGE}:${VERSION} already exists; force overwrite is enabled."
+            else
+              echo "::notice::Docker Hub tag ${IMAGE}:${VERSION} already exists; skipping build and push. Run the workflow manually with force_overwrite enabled to overwrite it."
+              skip=true
+            fi
+          fi
+
+          {
+            echo "exists=${exists}"
+            echo "skip=${skip}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Write skip summary
+        if: steps.check.outputs.skip == 'true'
+        env:
+          IMAGE: ${{ steps.release.outputs.image }}
+          VERSION: ${{ steps.release.outputs.version }}
+        shell: bash
+        run: |
+          {
+            echo "### Docker Hub version already exists"
+            echo ""
+            echo "- Image: \`${IMAGE}:${VERSION}\`"
+            echo "- Result: skipped build and push; existing tags were not overwritten."
+            echo "- To overwrite: run **Build and Push Docker Image** manually and enable **Force overwrite existing Docker Hub tags**."
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  publish:
+    name: Build and push multi-arch image
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Generate Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ needs.prepare.outputs.image }}
+          flavor: |
+            latest=false
+          tags: |
+            type=semver,pattern={{version}},value=${{ needs.prepare.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.prepare.outputs.version }},enable=${{ needs.prepare.outputs.is_latest == 'true' }}
+            type=semver,pattern={{major}},value=${{ needs.prepare.outputs.version }},enable=${{ needs.prepare.outputs.is_latest == 'true' }}
+            type=raw,value=latest,enable=${{ needs.prepare.outputs.is_latest == 'true' }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            OXIDNS_VERSION=${{ needs.prepare.outputs.version }}
+            OXIDNS_REPOSITORY=${{ env.UPSTREAM_REPOSITORY }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

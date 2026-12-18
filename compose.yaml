@@ -1,0 +1,14 @@
+name: oxidns
+
+services:
+  oxidns:
+    image: ${OXIDNS_IMAGE:-oxidns}:${OXIDNS_VERSION:-1.7.1}
+    build:
+      context: .
+      args:
+        OXIDNS_VERSION: ${OXIDNS_VERSION:-1.7.1}
+    restart: unless-stopped
+    ports:
+      - "53:53/udp"
+      - "53:53/tcp"
+      - "9199:9199/tcp"
