@@ -25,7 +25,9 @@ concurrency:
 
 env:
   UPSTREAM_REPOSITORY: svenshi/oxidns
-  DOCKERHUB_REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY || format('{0}/oxidns', secrets.DOCKERHUB_USERNAME) }}
+  # Keep the image name independent from Secret-derived job outputs: GitHub
+  # Actions drops job outputs that may contain secret values.
+  DOCKERHUB_REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY || 'xlousp/oxidns' }}
 
 jobs:
   prepare:
@@ -33,7 +35,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
-      image: ${{ steps.release.outputs.image }}
       version: ${{ steps.release.outputs.version }}
       release_tag: ${{ steps.release.outputs.release_tag }}
       is_latest: ${{ steps.release.outputs.is_latest }}
@@ -55,6 +56,10 @@ jobs:
           fi
 
           image="${IMAGE,,}"
+          if [[ "${IMAGE}" != "${image}" ]]; then
+            echo "::error::Docker Hub image '${IMAGE}' must use lowercase characters."
+            exit 1
+          fi
           if [[ ! "${image}" =~ ^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$ ]]; then
             echo "::error::Invalid Docker Hub image '${IMAGE}'. Set the repository variable DOCKERHUB_REPOSITORY to '<namespace>/<repository>'."
             exit 1
@@ -100,9 +105,8 @@ jobs:
             is_latest=true
           fi
 
-          image="${DOCKERHUB_REPOSITORY,,}"
+          image="${DOCKERHUB_REPOSITORY}"
           {
-            echo "image=${image}"
             echo "version=${version}"
             echo "release_tag=${release_tag}"
             echo "is_latest=${is_latest}"
@@ -115,7 +119,7 @@ jobs:
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-          IMAGE: ${{ steps.release.outputs.image }}
+          IMAGE: ${{ env.DOCKERHUB_REPOSITORY }}
           VERSION: ${{ steps.release.outputs.version }}
           FORCE_OVERWRITE: ${{ inputs.force_overwrite || false }}
         shell: bash
@@ -218,7 +222,7 @@ jobs:
       - name: Write skip summary
         if: steps.check.outputs.skip == 'true'
         env:
-          IMAGE: ${{ steps.release.outputs.image }}
+          IMAGE: ${{ env.DOCKERHUB_REPOSITORY }}
           VERSION: ${{ steps.release.outputs.version }}
         shell: bash
         run: |
@@ -257,7 +261,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ${{ needs.prepare.outputs.image }}
+          images: ${{ env.DOCKERHUB_REPOSITORY }}
           flavor: |
             latest=false
           tags: |
