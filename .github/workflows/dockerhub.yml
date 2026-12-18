@@ -297,6 +297,7 @@ jobs:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           IMAGE: ${{ env.DOCKERHUB_REPOSITORY }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
@@ -390,3 +391,36 @@ jobs:
               exit 1
               ;;
           esac
+
+          if [[ "${update_status}" == "200" ]]; then
+            major="${VERSION%%.*}"
+            minor="${VERSION%.*}"
+
+            for tag in latest "${minor}" "${major}"; do
+              [[ "${tag}" == "${VERSION}" ]] && continue
+              tag_url="https://hub.docker.com/v2/namespaces/${namespace}/repositories/${repository}/tags/${tag}"
+
+              if ! delete_status="$(
+                curl -sS --proto '=https' --retry 3 --retry-delay 2 \
+                  --config "${curl_config}" \
+                  -X DELETE \
+                  -o "${update_response}" \
+                  -w '%{http_code}' \
+                  "${tag_url}"
+              )"; then
+                echo "::warning::Unable to remove legacy Docker Hub tag ${IMAGE}:${tag}."
+                continue
+              fi
+
+              case "${delete_status}" in
+                200|202|204|404) ;;
+                401|403)
+                  echo "::warning::Docker Hub token cannot delete legacy tags. Grant Delete permission and rerun the workflow to keep only full-version tags."
+                  break
+                  ;;
+                *)
+                  echo "::warning::Unexpected HTTP status ${delete_status} while removing legacy tag ${IMAGE}:${tag}."
+                  ;;
+              esac
+            done
+          fi
