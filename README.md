@@ -4,14 +4,10 @@
 
 ## 拉取镜像
 
+镜像标签仅使用完整 OxiDNS 版本号，例如 `1.7.1`：
+
 ```bash
 docker pull xlousp/oxidns:1.7.1
-```
-
-如需跟随最新正式版本，可以使用：
-
-```bash
-docker pull xlousp/oxidns:latest
 ```
 
 ## 快速启动
@@ -108,7 +104,7 @@ services:
 
 ## 更新版本
 
-修改 `compose.yaml` 或 `.env` 中的 `OXIDNS_VERSION` 为目标版本（例如 `1.7.1` 或 `latest`），然后执行：
+修改 `compose.yaml` 或 `.env` 中的 `OXIDNS_VERSION` 为目标完整版本号（例如 `1.7.2`），然后执行：
 
 ```bash
 docker compose pull

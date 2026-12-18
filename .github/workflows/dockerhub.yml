@@ -11,7 +11,7 @@ on:
         default: ""
         type: string
       force_overwrite:
-        description: "Force overwrite existing Docker Hub tags for the selected OxiDNS version."
+        description: "Force overwrite the existing full-version Docker Hub tag for the selected OxiDNS version."
         required: false
         default: false
         type: boolean
@@ -37,7 +37,6 @@ jobs:
     outputs:
       version: ${{ steps.release.outputs.version }}
       release_tag: ${{ steps.release.outputs.release_tag }}
-      is_latest: ${{ steps.release.outputs.is_latest }}
       skip: ${{ steps.check.outputs.skip }}
 
     steps:
@@ -100,19 +99,13 @@ jobs:
             fi
           done
 
-          is_latest=false
-          if [[ "${release_tag}" == "${latest_tag}" ]]; then
-            is_latest=true
-          fi
-
           image="${DOCKERHUB_REPOSITORY}"
           {
             echo "version=${version}"
             echo "release_tag=${release_tag}"
-            echo "is_latest=${is_latest}"
           } >> "${GITHUB_OUTPUT}"
 
-          echo "Resolved OxiDNS ${version} (${release_tag}); is_latest=${is_latest}; image=${image}"
+          echo "Resolved OxiDNS ${version} (${release_tag}); image=${image}"
 
       - name: Check whether version already exists on Docker Hub
         id: check
@@ -230,8 +223,8 @@ jobs:
             echo "### Docker Hub version already exists"
             echo ""
             echo "- Image: \`${IMAGE}:${VERSION}\`"
-            echo "- Result: skipped build and push; existing tags were not overwritten."
-            echo "- To overwrite: run **Build and Push Docker Image** manually and enable **Force overwrite existing Docker Hub tags**."
+            echo "- Result: skipped build and push; the existing tag was not overwritten."
+            echo "- To overwrite: run **Build and Push Docker Image** manually and enable **Force overwrite the existing full-version Docker Hub tag**."
           } >> "${GITHUB_STEP_SUMMARY}"
 
   publish:
@@ -266,9 +259,6 @@ jobs:
             latest=false
           tags: |
             type=semver,pattern={{version}},value=${{ needs.prepare.outputs.version }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ needs.prepare.outputs.version }},enable=${{ needs.prepare.outputs.is_latest == 'true' }}
-            type=semver,pattern={{major}},value=${{ needs.prepare.outputs.version }},enable=${{ needs.prepare.outputs.is_latest == 'true' }}
-            type=raw,value=latest,enable=${{ needs.prepare.outputs.is_latest == 'true' }}
           labels: |
             org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -288,3 +278,115 @@ jobs:
           sbom: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  sync-dockerhub-description:
+    name: Sync Docker Hub usage instructions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs:
+      - prepare
+      - publish
+    if: always() && needs.prepare.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped')
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Update Docker Hub repository overview
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          IMAGE: ${{ env.DOCKERHUB_REPOSITORY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          umask 077
+          work_dir="$(mktemp -d)"
+          trap 'rm -rf "${work_dir}"' EXIT
+          auth_response="${work_dir}/auth.json"
+          update_response="${work_dir}/update.json"
+          curl_config="${work_dir}/curl.conf"
+          payload_file="${work_dir}/readme.json"
+
+          namespace="${IMAGE%%/*}"
+          repository="${IMAGE#*/}"
+          auth_url="https://hub.docker.com/v2/auth/token"
+          repository_url="https://hub.docker.com/v2/repositories/${namespace}/${repository}/"
+
+          auth_payload="$(jq -cn '{identifier: env.DOCKERHUB_USERNAME, secret: env.DOCKERHUB_TOKEN}')"
+          if ! auth_status="$(
+            printf '%s' "${auth_payload}" |
+              curl -sS --proto '=https' --retry 3 --retry-delay 2 \
+                -H 'Accept: application/json' \
+                -H 'Content-Type: application/json' \
+                --data-binary @- \
+                -o "${auth_response}" \
+                -w '%{http_code}' \
+                "${auth_url}"
+          )"; then
+            echo "::error::Unable to reach Docker Hub to update the repository overview."
+            exit 1
+          fi
+
+          case "${auth_status}" in
+            200) ;;
+            400|401|403)
+              echo "::error::Docker Hub rejected DOCKERHUB_USERNAME or DOCKERHUB_TOKEN while updating the repository overview."
+              exit 1
+              ;;
+            *)
+              echo "::error::Docker Hub authentication failed with unexpected HTTP status ${auth_status}."
+              exit 1
+              ;;
+          esac
+
+          if ! hub_token="$(jq -r '.access_token // .token // empty' "${auth_response}")"; then
+            echo "::error::Unable to parse the Docker Hub authentication response."
+            exit 1
+          fi
+          if [[ -z "${hub_token}" ]]; then
+            echo "::error::Docker Hub authentication response did not contain an access token."
+            exit 1
+          fi
+          token_pattern='^[A-Za-z0-9._~:/+=-]+$'
+          if [[ ! "${hub_token}" =~ ${token_pattern} ]]; then
+            echo "::error::Docker Hub returned an unsupported authentication token format."
+            exit 1
+          fi
+          printf 'header = "Authorization: Bearer %s"\n' "${hub_token}" > "${curl_config}"
+
+          jq -Rs '{full_description: .}' README.md > "${payload_file}"
+
+          if ! update_status="$(
+            curl -sS --proto '=https' --retry 3 --retry-delay 2 \
+              --config "${curl_config}" \
+              -X PATCH \
+              -H 'Accept: application/json' \
+              -H 'Content-Type: application/json' \
+              --data-binary @"${payload_file}" \
+              -o "${update_response}" \
+              -w '%{http_code}' \
+              "${repository_url}"
+          )"; then
+            echo "::error::Unable to update the Docker Hub repository overview for ${IMAGE}."
+            exit 1
+          fi
+
+          case "${update_status}" in
+            200)
+              echo "Updated Docker Hub repository overview for ${IMAGE} from README.md."
+              ;;
+            401|403)
+              echo "::error::Docker Hub token is not allowed to update the repository overview for ${IMAGE}. Ensure DOCKERHUB_TOKEN has write access."
+              exit 1
+              ;;
+            404)
+              echo "::error::Docker Hub repository ${IMAGE} does not exist; cannot update its overview."
+              exit 1
+              ;;
+            *)
+              echo "::error::Unexpected HTTP status ${update_status} while updating the overview for ${IMAGE}."
+              exit 1
+              ;;
+          esac
