@@ -2,7 +2,7 @@ name: oxidns
 
 services:
   oxidns:
-    image: xlousp/oxidns:${OXIDNS_VERSION:?Set OXIDNS_VERSION to the full OxiDNS release version}
+    image: xlousp/oxidns:latest
     restart: unless-stopped
     ports:
       - "53:53/udp"

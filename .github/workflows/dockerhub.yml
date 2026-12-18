@@ -252,6 +252,7 @@ jobs:
             latest=false
           tags: |
             type=semver,pattern={{version}},value=${{ needs.prepare.outputs.version }}
+            type=raw,value=latest
           labels: |
             org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -273,7 +274,7 @@ jobs:
           cache-to: type=gha,mode=max
 
   sync-dockerhub-description:
-    name: Sync Docker Hub usage instructions
+    name: Sync latest Docker Hub tag and usage instructions
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs:
@@ -284,6 +285,26 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Point latest tag to the resolved OxiDNS version
+        env:
+          IMAGE: ${{ env.DOCKERHUB_REPOSITORY }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create \
+            --tag "${IMAGE}:latest" \
+            "${IMAGE}:${VERSION}"
 
       - name: Update Docker Hub repository overview
         env:
@@ -389,7 +410,7 @@ jobs:
             major="${VERSION%%.*}"
             minor="${VERSION%.*}"
 
-            for tag in latest "${minor}" "${major}"; do
+            for tag in "${minor}" "${major}"; do
               [[ "${tag}" == "${VERSION}" ]] && continue
               tag_url="https://hub.docker.com/v2/namespaces/${namespace}/repositories/${repository}/tags/${tag}"
 
@@ -408,7 +429,7 @@ jobs:
               case "${delete_status}" in
                 200|202|204|404) ;;
                 401|403)
-                  echo "::warning::Docker Hub token cannot delete legacy tags. Grant Delete permission and rerun the workflow to keep only full-version tags."
+                  echo "::warning::Docker Hub token cannot delete legacy major/minor tags. Grant Delete permission and rerun the workflow to keep only full-version and latest tags."
                   break
                   ;;
                 *)
