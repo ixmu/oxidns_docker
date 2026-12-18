@@ -5,13 +5,8 @@ on:
     - cron: "23 2 * * *"
   workflow_dispatch:
     inputs:
-      oxidns_version:
-        description: "OxiDNS version to build (for example 1.7.1 or v1.7.1). Leave empty for the latest official release."
-        required: false
-        default: ""
-        type: string
       force_overwrite:
-        description: "Force overwrite the existing full-version Docker Hub tag for the selected OxiDNS version."
+        description: "Force overwrite the existing Docker Hub tag for the latest OxiDNS release."
         required: false
         default: false
         type: boolean
@@ -64,23 +59,21 @@ jobs:
             exit 1
           fi
 
-      - name: Resolve OxiDNS release
+      - name: Resolve latest OxiDNS release
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_VERSION: ${{ inputs.oxidns_version }}
           DOCKERHUB_REPOSITORY: ${{ env.DOCKERHUB_REPOSITORY }}
         shell: bash
         run: |
           set -euo pipefail
 
           latest_tag="$(gh api "repos/${UPSTREAM_REPOSITORY}/releases/latest" --jq '.tag_name')"
-          requested="${INPUT_VERSION:-${latest_tag}}"
-          version="${requested#v}"
+          version="${latest_tag#v}"
           release_tag="v${version}"
 
-          if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Invalid OxiDNS version '${requested}'. Expected a semver version such as 1.7.1."
+          if [[ -z "${version}" || ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Latest OxiDNS release '${latest_tag}' does not use a valid semantic version."
             exit 1
           fi
 
@@ -105,7 +98,7 @@ jobs:
             echo "release_tag=${release_tag}"
           } >> "${GITHUB_OUTPUT}"
 
-          echo "Resolved OxiDNS ${version} (${release_tag}); image=${image}"
+          echo "Resolved latest OxiDNS release ${version} (${release_tag}); image=${image}"
 
       - name: Check whether version already exists on Docker Hub
         id: check
@@ -424,3 +417,53 @@ jobs:
               esac
             done
           fi
+
+  cleanup-workflow-runs:
+    name: Keep the latest 15 workflow runs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs:
+      - prepare
+      - publish
+      - sync-dockerhub-description
+    if: always()
+    permissions:
+      actions: write
+
+    steps:
+      - name: Delete older workflow runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          KEEP_RUNS: "15"
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          runs_json="$(gh api \
+            --paginate \
+            --slurp \
+            "repos/${REPOSITORY}/actions/workflows/dockerhub.yml/runs?per_page=100")"
+
+          run_ids="$(jq -r \
+            --argjson current "${CURRENT_RUN_ID}" \
+            --argjson keep "${KEEP_RUNS}" '
+              [.[] | .workflow_runs[]]
+              | unique_by(.id)
+              | map(select(.id != $current))
+              | sort_by(.created_at)
+              | reverse
+              | .[($keep - 1):][]
+              | select(.status == "completed")
+              | .id
+            ' <<<"${runs_json}")"
+
+          deleted=0
+          while IFS= read -r run_id; do
+            [[ -z "${run_id}" ]] && continue
+            gh api --method DELETE "/repos/${REPOSITORY}/actions/runs/${run_id}" >/dev/null
+            deleted=$((deleted + 1))
+          done <<<"${run_ids}"
+
+          echo "Deleted ${deleted} old workflow run(s); retained the latest ${KEEP_RUNS} runs."

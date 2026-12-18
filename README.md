@@ -1,25 +1,30 @@
 # OxiDNS Docker
 
-镜像：`xlousp/oxidns`
+镜像：`xlousp/oxidns`。镜像标签只使用完整的 OxiDNS 发行版本号。
 
-## 拉取镜像
+## 获取最新版本号
 
-镜像标签仅使用完整 OxiDNS 版本号，例如 `1.7.1`：
+执行以下命令，从 OxiDNS 官方最新发行版自动获取版本号（需要 `curl` 和 `jq`）：
 
 ```bash
-docker pull xlousp/oxidns:1.7.1
+export OXIDNS_VERSION="$(curl -fsSL https://api.github.com/repos/svenshi/oxidns/releases/latest | jq -r '.tag_name | ltrimstr("v")')"
+echo "${OXIDNS_VERSION}"
 ```
+
+以下命令均在当前终端中使用这个 `${OXIDNS_VERSION}`。
 
 ## 快速启动
 
 ```bash
+docker pull "xlousp/oxidns:${OXIDNS_VERSION}"
+
 docker run -d \
   --name oxidns \
   --restart unless-stopped \
   -p 53:53/udp \
   -p 53:53/tcp \
   -p 9199:9199/tcp \
-  xlousp/oxidns:1.7.1
+  "xlousp/oxidns:${OXIDNS_VERSION}"
 ```
 
 启动后：
@@ -27,8 +32,7 @@ docker run -d \
 - DNS 服务：`53/udp`、`53/tcp`
 - WebUI/API：`9199/tcp`，访问 `http://<服务器IP>:9199`
 - 就绪检查：`curl http://127.0.0.1:9199/api/readyz`，正常返回 `ready`
-
-容器默认使用 UTC，可通过 `-e TZ=Asia/Shanghai` 修改时区。
+- 容器默认使用 UTC，可通过 `-e TZ=Asia/Shanghai` 修改时区
 
 ## 使用 Docker Compose
 
@@ -37,7 +41,7 @@ docker run -d \
 ```yaml
 services:
   oxidns:
-    image: xlousp/oxidns:${OXIDNS_VERSION:-1.7.1}
+    image: xlousp/oxidns:${OXIDNS_VERSION:?请先设置 OXIDNS_VERSION}
     restart: unless-stopped
     ports:
       - "53:53/udp"
@@ -48,18 +52,14 @@ services:
 启动服务：
 
 ```bash
+docker compose pull
 docker compose up -d
 ```
 
-通过 `.env` 指定其他版本：
-
-```dotenv
-OXIDNS_VERSION=1.7.1
-```
-
-然后重新拉取并启动：
+如果在新终端中操作，可以先保存当前版本号，再启动服务：
 
 ```bash
+printf 'OXIDNS_VERSION=%s\n' "${OXIDNS_VERSION}" > .env
 docker compose pull
 docker compose up -d
 ```
@@ -71,7 +71,7 @@ docker compose up -d
 ```bash
 mkdir -p config
 docker run --rm --entrypoint /bin/cat \
-  xlousp/oxidns:1.7.1 \
+  "xlousp/oxidns:${OXIDNS_VERSION}" \
   /etc/oxidns/config.yaml > config/config.yaml
 ```
 
@@ -88,7 +88,7 @@ docker run -d \
   -p 9199:9199/tcp \
   -e TZ=Asia/Shanghai \
   -v "$PWD/config/config.yaml:/etc/oxidns/config.yaml:ro" \
-  xlousp/oxidns:1.7.1
+  "xlousp/oxidns:${OXIDNS_VERSION}"
 ```
 
 使用 Compose 时，可以增加 `compose.override.yaml`：
@@ -104,9 +104,11 @@ services:
 
 ## 更新版本
 
-修改 `compose.yaml` 或 `.env` 中的 `OXIDNS_VERSION` 为目标完整版本号（例如 `1.7.2`），然后执行：
+重新获取最新版本号，然后拉取并启动：
 
 ```bash
+export OXIDNS_VERSION="$(curl -fsSL https://api.github.com/repos/svenshi/oxidns/releases/latest | jq -r '.tag_name | ltrimstr("v")')"
+printf 'OXIDNS_VERSION=%s\n' "${OXIDNS_VERSION}" > .env
 docker compose pull
 docker compose up -d
 ```

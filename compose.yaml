@@ -2,11 +2,7 @@ name: oxidns
 
 services:
   oxidns:
-    image: ${OXIDNS_IMAGE:-xlousp/oxidns}:${OXIDNS_VERSION:-1.7.1}
-    build:
-      context: .
-      args:
-        OXIDNS_VERSION: ${OXIDNS_VERSION:-1.7.1}
+    image: xlousp/oxidns:${OXIDNS_VERSION:?Set OXIDNS_VERSION to the full OxiDNS release version}
     restart: unless-stopped
     ports:
       - "53:53/udp"

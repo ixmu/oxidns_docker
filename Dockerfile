@@ -3,7 +3,7 @@
 # Build from the official OxiDNS release archives. The resulting image keeps
 # the same runtime layout, default configuration, WebUI files, and entrypoint
 # documented at https://oxidns.org.
-ARG OXIDNS_VERSION=1.7.1
+ARG OXIDNS_VERSION
 ARG OXIDNS_REPOSITORY=svenshi/oxidns
 
 FROM alpine:3.22.8 AS release
@@ -18,6 +18,10 @@ RUN apk add --no-cache ca-certificates curl
 WORKDIR /tmp/oxidns-release
 
 RUN set -eux; \
+    test -n "${OXIDNS_VERSION}" || { \
+      echo "OXIDNS_VERSION build arg is required; the publish workflow resolves it from the latest official OxiDNS release." >&2; \
+      exit 1; \
+    }; \
     version="${OXIDNS_VERSION#v}"; \
     printf '%s' "${version}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$' || { \
       echo "Invalid OXIDNS_VERSION: ${OXIDNS_VERSION}" >&2; \
