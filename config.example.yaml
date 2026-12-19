@@ -1,39 +1,264 @@
-# OxiDNS 脱敏配置示例
-# 使用前请将占位目标替换为自己的实际上游，不要提交真实配置。
-
-log:
-  level: info
+# OxiDNS 脱敏配置模板
+# 本文件基于实际配置结构脱敏，所有域名、IP、URL 和凭据均为占位示例。
+# 使用前请替换为实际值，不要把包含真实目标的配置提交到仓库。
+#
+# 目标占位格式：
+# - 域名:端口 -> dns.example.com:53
+# - IP:端口   -> 203.0.113.10:53
 
 api:
   http:
-    listen: ":9199"
+    listen: :80
+    auth:
+      type: basic
+      username: admin
+      password: change-me
     webui:
-      root: "./webui"
-
+      root: ./webui
+log:
+  level: error
+  file: /etc/oxidns/logs/oxidns.log
+  rotation:
+    type: daily
+    max_files: 3
 plugins:
-  - tag: forward
-    type: forward
+  - tag: task_rule_download
+    type: download
     args:
-      upstreams:
-        # 域名:端口（占位示例）
-        - addr: "dns.example.com:53"
-        # IP:端口（占位示例）
-        - addr: "203.0.113.53:53"
-
-  - tag: main_sequence
+      timeout: 60s
+      startup_if_missing: true
+      downloads:
+        - url: https://downloads.example.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat
+          dir: /etc/oxidns/rules
+          filename: geosite.dat
+        - url: https://downloads.example.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat
+          dir: /etc/oxidns/rules
+          filename: geoip.dat
+  - tag: task_reload_rules
+    type: reload_provider
+    args:
+      - $set_site_cegn
+      - $set_site_cn
+      - $set_site_proxy
+      - $set_ip_cn
+  - tag: pipe_refresh_rules
     type: sequence
     args:
-      - exec: $forward
+      - exec: $task_rule_download
+      - exec: $task_reload_rules
+  - tag: cron_refresh
+    type: cron
+    args:
+      timezone: Asia/Shanghai
+      jobs:
+        - name: refresh_rules_job
+          interval: 12h
+          executors:
+            - $pipe_refresh_rules
+  - tag: set_site_cegn
+    type: domain_set
+    args:
+      files:
+        - /etc/oxidns/rules/cegn_cn.txt
+  - tag: set_site_cn
+    type: geosite
+    args:
+      file: /etc/oxidns/rules/geosite.dat
+      selectors:
+        - cn
+  - tag: set_site_proxy
+    type: geosite
+    args:
+      file: /etc/oxidns/rules/geosite.dat
+      selectors:
+        - geolocation-!cn
+        - gfw
+  - tag: set_ip_cn
+    type: geoip
+    args:
+      file: /etc/oxidns/rules/geoip.dat
+      selectors:
+        - cn
+  - tag: match_client_lan
+    type: client_ip
+    args:
+      - 127.0.0.1
+      - ::1
+      - 10.0.0.0/8
+      - 172.16.0.0/12
+      - 192.168.0.0/16
+      - fc00::/7
+      - fe80::/10
+  - tag: match_qtype_ip
+    type: qtype
+    args:
+      - A
+      - AAAA
+  - tag: match_qname_cegn
+    type: qname
+    args:
+      - $set_site_cegn
+  - tag: match_qname_cn
+    type: qname
+    args:
+      - $set_site_cn
+  - tag: match_qname_proxy
+    type: qname
+    args:
+      - $set_site_proxy
+  - tag: match_resp_ip_cn
+    type: resp_ip
+    args:
+      - $set_ip_cn
+  - tag: local_hosts
+    type: hosts
+    args:
+      files:
+        - /etc/oxidns/rules/hosts.txt
+      short_circuit: true
+  - tag: ip_selector_rtt
+    type: ip_selector
+    args:
+      selection_mode: best_within_budget
+      top_n: 0
+  - tag: prefer_ipv4_proxy
+    type: prefer_ipv4
+    args:
+      probe_executor: upstream_proxy
+  - tag: cache_main
+    type: cache
+    args:
+      size: 65536
+      lazy_cache_ttl: 60
+      dump_file: /etc/oxidns/cache/dns-cache.dump
+      short_circuit: true
+      max_positive_ttl: 600
+  - tag: upstream_cegn
+    type: forward
+    args:
+      concurrent: 2
+      response_selection: prefer_positive
+      upstreams:
+        # 域名:端口占位
+        - tag: cegn_dns_1
+          addr: udp://dns.example.com:53
+          timeout: 2s
+        # IP:端口占位
+        - tag: cegn_dns_2
+          addr: udp://203.0.113.10:53
+          timeout: 2s
+  - tag: upstream_direct
+    type: forward
+    args:
+      concurrent: 2
+      response_selection: prefer_positive
+      upstreams:
+        - tag: direct_doh_1
+          addr: https://dns1.example.com/dns-query
+          dial_addr: 203.0.113.53
+          timeout: 5s
+          idle_timeout: 300
+          min_conns: 1
+        - tag: direct_doh_2
+          addr: https://dns2.example.com/dns-query
+          dial_addr: 203.0.113.54
+          timeout: 5s
+          idle_timeout: 300
+          min_conns: 1
+  - tag: upstream_proxy
+    type: forward
+    args:
+      concurrent: 2
+      response_selection: prefer_positive
+      upstreams:
+        - tag: proxy_doh_1
+          addr: https://dns3.example.com/dns-query
+          bootstrap: 203.0.113.53:53
+          bootstrap_version: 4
+          timeout: 8s
+          idle_timeout: 300
+          min_conns: 1
+        - tag: proxy_doh_2
+          addr: https://dns4.example.com/dns-query
+          bootstrap: 203.0.113.53:53
+          bootstrap_version: 4
+          timeout: 8s
+          idle_timeout: 300
+          min_conns: 1
+  - tag: pipe_cegn
+    type: sequence
+    args:
+      - exec: $upstream_cegn
+      - exec: ttl 60-600
+      - matches: "!has_resp"
+        exec: reject 2
       - exec: accept
-
-  - tag: udp_server
+  - tag: pipe_direct
+    type: sequence
+    args:
+      - exec: $upstream_direct
+      - exec: ttl 60-600
+      - matches: "!has_resp"
+        exec: reject 2
+      - exec: accept
+  - tag: pipe_proxy
+    type: sequence
+    args:
+      - exec: $upstream_proxy
+      - exec: $prefer_ipv4_proxy
+      - exec: ttl 60-600
+      - matches: "!has_resp"
+        exec: reject 2
+      - exec: accept
+  - tag: pipe_direct_cn_probe
+    type: sequence
+    args:
+      - exec: $upstream_direct
+      - matches: "!$match_resp_ip_cn"
+        exec: drop_resp
+      - exec: ttl 60-600
+      - exec: accept
+  - tag: fallback_direct_proxy
+    type: fallback
+    args:
+      primary: pipe_direct_cn_probe
+      secondary: pipe_proxy
+      threshold: 800
+  - tag: pipe_fallback_probe
+    type: sequence
+    args:
+      - exec: $fallback_direct_proxy
+      - matches: "!has_resp"
+        exec: reject 2
+      - exec: accept
+  - tag: seq_main
+    type: sequence
+    args:
+      - matches: "!$match_client_lan"
+        exec: reject 5
+      - exec: $local_hosts
+      - matches:
+          - $match_qtype_ip
+          - "!$match_qname_cegn"
+          - "!has_resp"
+        exec: $ip_selector_rtt
+      - exec: $cache_main
+      - matches: $match_qname_cegn
+        exec: goto pipe_cegn
+      - matches: $match_qname_cn
+        exec: goto pipe_direct
+      - matches: $match_qname_proxy
+        exec: goto pipe_proxy
+      - matches: $match_qtype_ip
+        exec: goto pipe_fallback_probe
+      - exec: goto pipe_direct
+  - tag: udp_server_53
     type: udp_server
     args:
-      entry: main_sequence
-      listen: ":53"
-
-  - tag: tcp_server
+      entry: seq_main
+      listen: :53
+  - tag: tcp_server_53
     type: tcp_server
     args:
-      entry: main_sequence
-      listen: ":53"
+      entry: seq_main
+      listen: :53

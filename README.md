@@ -43,13 +43,12 @@ docker compose up -d
 
 ```bash
 mkdir -p config
-docker run --rm --entrypoint /bin/cat \
-  xlousp/oxidns:latest \
-  /etc/oxidns/config.yaml > config/config.yaml
+curl -fsSL \
+  https://raw.githubusercontent.com/ixmu/oxidns_docker/main/config.example.yaml \
+  -o config/config.yaml
 ```
 
-编辑 `config/config.yaml` 后挂载启动。上游地址示例：
-`dns.example.com:53`（域名:端口）或 `203.0.113.53:53`（IP:端口）。
+按模板注释替换域名、IP 和凭据占位后挂载启动。模板 WebUI/API 监听 `:80`，启动时映射 `80:80`。
 
 ```bash
 docker rm -f oxidns
@@ -59,7 +58,7 @@ docker run -d \
   --restart unless-stopped \
   -p 53:53/udp \
   -p 53:53/tcp \
-  -p 9199:9199/tcp \
+  -p 80:80/tcp \
   -v "$PWD/config/config.yaml:/etc/oxidns/config.yaml:ro" \
   xlousp/oxidns:latest
 ```
