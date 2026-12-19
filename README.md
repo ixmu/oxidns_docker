@@ -48,7 +48,8 @@ docker run --rm --entrypoint /bin/cat \
   /etc/oxidns/config.yaml > config/config.yaml
 ```
 
-编辑 `config/config.yaml` 后挂载启动：
+编辑 `config/config.yaml` 后挂载启动。上游地址示例：
+`dns.example.com:53`（域名:端口）或 `203.0.113.53:53`（IP:端口）。
 
 ```bash
 docker rm -f oxidns

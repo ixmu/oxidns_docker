@@ -5,3 +5,7 @@
 .codex
 *.md
 compose*.yaml
+.env
+config/
+config.yaml
+config.*.yaml

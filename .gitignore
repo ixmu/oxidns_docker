@@ -1,0 +1,7 @@
+.env
+.env.*
+/config/
+/config.yaml
+/config.*.yaml
+!/config.example.yaml
+*.local.yaml

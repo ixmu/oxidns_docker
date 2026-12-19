@@ -1,0 +1,39 @@
+# OxiDNS 脱敏配置示例
+# 使用前请将占位目标替换为自己的实际上游，不要提交真实配置。
+
+log:
+  level: info
+
+api:
+  http:
+    listen: ":9199"
+    webui:
+      root: "./webui"
+
+plugins:
+  - tag: forward
+    type: forward
+    args:
+      upstreams:
+        # 域名:端口（占位示例）
+        - addr: "dns.example.com:53"
+        # IP:端口（占位示例）
+        - addr: "203.0.113.53:53"
+
+  - tag: main_sequence
+    type: sequence
+    args:
+      - exec: $forward
+      - exec: accept
+
+  - tag: udp_server
+    type: udp_server
+    args:
+      entry: main_sequence
+      listen: ":53"
+
+  - tag: tcp_server
+    type: tcp_server
+    args:
+      entry: main_sequence
+      listen: ":53"
