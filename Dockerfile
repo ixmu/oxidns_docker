@@ -57,7 +57,12 @@ RUN set -eux; \
     cp -R webui /out/etc/oxidns/webui; \
     cp LICENSE /out/usr/share/licenses/oxidns/LICENSE; \
     chmod 0644 /out/usr/share/licenses/oxidns/LICENSE; \
-    sed 's/:5335/:53/g' config.yaml > /out/etc/oxidns/config.yaml
+    sed \
+      -e 's#listen:[[:space:]]*"[^"]*:5335"#listen: ":53"#g' \
+      -e 's#listen:[[:space:]]*"[^"]*:9199"#listen: ":9199"#g' \
+      config.yaml > /out/etc/oxidns/config.yaml; \
+    test "$(grep -Ec 'listen:[[:space:]]*":53"' /out/etc/oxidns/config.yaml)" -ge 2; \
+    grep -Eq 'listen:[[:space:]]*":9199"' /out/etc/oxidns/config.yaml
 
 FROM alpine:3.22.8 AS certificates
 

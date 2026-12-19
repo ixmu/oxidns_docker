@@ -17,6 +17,7 @@ docker run -d \
 ```
 
 - DNS：`53/udp`、`53/tcp`
+- 网络：默认桥接网络，通过 `-p` 映射端口，不启用 host 网络
 - WebUI：`http://<服务器IP>:9199`
 - 就绪检查：`curl http://127.0.0.1:9199/api/readyz`
 - 时区：增加 `-e TZ=Asia/Shanghai`
